@@ -1,4 +1,5 @@
 import os
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import random
 import torch
@@ -18,7 +19,6 @@ if torch.cuda.is_available():
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-# === CONFIG ===
 SAMPLE_RATE = 16000
 BATCH_SIZE = 64
 AUDIO_SECONDS = 4
@@ -29,13 +29,11 @@ MODEL_NAME = "mispeech/dasheng-base"
 MODEL_DIR = "dasheng_classifier_epoch_eval_8"  
 
 CLASSIFIER_PATH = "dasheng_classifier_head_epoch_eval_8.pt"  
-# MODEL_DIR = r"D:\Samsung Research paper HELL YEAH\BEST 2021 models\25.5eer 0.69tdcf\dasheng_classifier_epoch_eval_4"
-# CLASSIFIER_PATH = r"D:\Samsung Research paper HELL YEAH\BEST 2021 models\25.5eer 0.69tdcf\dasheng_classifier_head_epoch_eval_4.pt"
 
-PROTOCOL_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.eval.trl.txt"
-FLAC_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_eval\flac"
-PROTOCOL_2021 = r"E:\big data\ASVspoof2021_PA_eval_part01\ASVspoof2021_PA_eval\subset_cm.txt"
-FLAC_2021 = r"E:\big data\ASVspoof2021_PA_eval_part01\ASVspoof2021_PA_eval\flac"
+PROTOCOL_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.eval.trl.txt'))
+FLAC_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
+PROTOCOL_2021 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2021_PA_eval')
+FLAC_2021 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2021_PA_eval', 'flac')
 
 SAMPLE_CAP = 200
 SAMPLE_CAP_2019 = 100
@@ -52,7 +50,6 @@ def direction_alignment_score(dir_2019, dir_2021):
     cos_sim = torch.nn.functional.cosine_similarity(dir_2019.unsqueeze(0), dir_2021.unsqueeze(0))
     return cos_sim.item()
 
-
 def extract_embeddings(model, loader, feature_extractor):
     model.eval()
     all_embs = []
@@ -68,7 +65,7 @@ def extract_embeddings(model, loader, feature_extractor):
                                        return_tensors="pt")
             input_values = inputs["input_values"].to(DEVICE)
             outputs = model.dasheng(input_values=input_values)
-            hidden = outputs.hidden_states  # (B, T, D)
+            hidden = outputs.hidden_states
             mean = hidden.mean(dim=1)
             emb = mean
             all_embs.append(emb)
@@ -99,7 +96,6 @@ class ASVDataset(Dataset):
         except Exception:
             return None
 
-
 class DaShengClassifier(torch.nn.Module):
     def __init__(self, base_model, dasheng_dropout=True, dasheng_dropout_p=0.2):
         super().__init__()
@@ -108,7 +104,7 @@ class DaShengClassifier(torch.nn.Module):
         self.dasheng_dropout_layer = torch.nn.Dropout(dasheng_dropout_p)
         from transformers import AutoFeatureExtractor
         feature_extractor = AutoFeatureExtractor.from_pretrained(MODEL_NAME, trust_remote_code=True)
-        dummy_waveform = torch.randn(16000)  # 1 second
+        dummy_waveform = torch.randn(16000)
         inputs = feature_extractor(dummy_waveform, sampling_rate=SAMPLE_RATE, return_tensors="pt")
         input_values = inputs["input_values"].to(next(base_model.parameters()).device)
         with torch.no_grad():
@@ -127,18 +123,17 @@ class DaShengClassifier(torch.nn.Module):
     def forward(self, input_values):
         outputs = self.dasheng(input_values=input_values)
         if hasattr(outputs, "hidden_states"):
-            hidden = outputs.hidden_states  # (B, T, D)
+            hidden = outputs.hidden_states
             mean = hidden.mean(dim=1)
             pooled = mean
         else:
-            hidden = outputs.last_hidden_state  # (B, T, D)
+            hidden = outputs.last_hidden_state
             mean = hidden.mean(dim=1)
             pooled = mean
         if self.dasheng_dropout:
             pooled = self.dasheng_dropout_layer(pooled)
         logits = self.classifier(pooled)
         return logits, pooled
-
 
 def parse_asvspoof2021(protocol_file, flac_dir):
     entries = []
@@ -219,37 +214,6 @@ def align_2021_to_2019(emb_2019, labels_2019, emb_2021, k_neighbors=2):
     emb_2021_aligned = emb_2021_scaled + shifts
     return emb_2021_aligned
 
-
-# def align_2021_to_2019(emb_2019, emb_2021,
-#                                    alpha_bounds=1.0, eps=1e-6):
-
-#     device = emb_2021.device
-#     dtype  = emb_2021.dtype
-
-#     emb19 = emb_2019.cpu().numpy()
-#     emb21 = emb_2021.cpu().numpy()
-
-#     # ----- GLOBAL bounds (NOT per-class, NOT label based) -----
-#     min19 = emb19.min(axis=0)
-#     max19 = emb19.max(axis=0)
-#     min21 = emb21.min(axis=0)
-#     max21 = emb21.max(axis=0)
-
-#     range21 = max21 - min21
-#     range19 = max19 - min19
-#     range21[range21 == 0] = eps
-
-#     # ----- Map all 21 → 19 blindly -----
-#     normalized = (emb21 - min21) / range21
-#     mapped = normalized * range19 + min19
-
-#     # ----- Blend -----
-#     emb21_out = (1.0 - alpha_bounds) * emb21 + alpha_bounds * mapped
-
-#     return torch.tensor(emb21_out, dtype=dtype, device=device)
-
-
-
 def visualize_alignment_tsne(emb_2019, labels_2019, emb_2021, emb_2021_aligned, labels_2021):
     emb_2019_np = emb_2019.cpu().numpy()
     emb_2021_np = emb_2021.cpu().numpy()
@@ -297,7 +261,6 @@ def visualize_alignment_tsne(emb_2019, labels_2019, emb_2021, emb_2021_aligned, 
 def main():
     max_len = SAMPLE_RATE * AUDIO_SECONDS
 
-    # Load and prepare datasets
     entries_2019 = parse_asvspoof2019(PROTOCOL_2019, FLAC_2019)
     entries_2019 = cap_sample(entries_2019, SAMPLE_CAP_2019)
     random.shuffle(entries_2019)
@@ -311,20 +274,16 @@ def main():
     eval_2019_loader = DataLoader(eval_2019_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=custom_collate)
     eval_2021_loader = DataLoader(eval_2021_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=custom_collate)
 
-    # --- Load trained Dasheng backbone and feature extractor ---
     feature_extractor = AutoFeatureExtractor.from_pretrained(MODEL_DIR, trust_remote_code=True)
     base_model = AutoModel.from_pretrained(MODEL_DIR, trust_remote_code=True)
     model = DaShengClassifier(base_model).to(DEVICE)
     model.eval()
 
-    # --- Load classifier head ---
     model.classifier.load_state_dict(torch.load(CLASSIFIER_PATH, map_location=DEVICE))
 
-    # --- Extract embeddings ---
     emb_2019, labels_2019 = extract_embeddings(model, eval_2019_loader, feature_extractor)
     emb_2021, labels_2021 = extract_embeddings(model, eval_2021_loader, feature_extractor)
 
-    # --- Classify 2021 embeddings WITHOUT alignment ---
     logits_noalign = model.classifier(emb_2021)
     preds_noalign = logits_noalign.argmax(dim=1)
     acc_noalign = (preds_noalign == labels_2021).float().mean()
@@ -332,16 +291,9 @@ def main():
     print("Classification report (NO alignment):")
     print(classification_report(labels_2021.cpu().numpy(), preds_noalign.cpu().numpy(), digits=4))
 
-    # --- Align 2021 embeddings to 2019 ---
     print("\nAligning 2021 embeddings to 2019 space...")
     emb_2021_aligned = align_2021_to_2019(emb_2019, labels_2019, emb_2021)
-#     emb_2021_aligned = align_2021_to_2019(
-#     emb_2019=emb_2019,
-#     emb_2021=emb_2021,
-# )
 
-
-    # --- Classify aligned 2021 embeddings ---
     logits = model.classifier(emb_2021_aligned)
     preds = logits.argmax(dim=1)
     acc = (preds == labels_2021).float().mean()
@@ -349,8 +301,6 @@ def main():
     print("Classification report (WITH alignment):")
     print(classification_report(labels_2021.cpu().numpy(), preds.cpu().numpy(), digits=4))
 
-
-
     logits_noalign = model.classifier(emb_2021)
     preds_noalign = logits_noalign.argmax(dim=1)
     acc_noalign = (preds_noalign == labels_2021).float().mean()
@@ -358,29 +308,21 @@ def main():
     print("Classification report (NO alignment):")
     print(classification_report(labels_2021.cpu().numpy(), preds_noalign.cpu().numpy(), digits=4))
 
-    # === NEW: Re-check only those predicted as BONAFIDE (weeding step) ===
-    # indices predicted as bonafide by the no-align classifier
     bona_idx = (preds_noalign == 1).nonzero(as_tuple=True)[0]
 
     if len(bona_idx) == 0:
         print("No samples were predicted bonafide by the no-alignment classifier; skipping re-check.")
         final_preds = preds_noalign.clone()
     else:
-        # extract only the embeddings that were predicted bonafide
         emb_2021_bona = emb_2021[bona_idx]
 
-        # align ONLY that subset to 2019 (use the same align_2021_to_2019 function)
         emb_2021_bona_aligned = align_2021_to_2019(emb_2019, labels_2019, emb_2021_bona)
 
-        # classify the aligned subset
         logits_bona_aligned = model.classifier(emb_2021_bona_aligned)
         preds_bona_aligned = logits_bona_aligned.argmax(dim=1)
 
-        # build the final predictions: keep original spoofs, replace bonafide preds with re-check preds
         final_preds = preds_noalign.clone()
         final_preds[bona_idx] = preds_bona_aligned.to(final_preds.device)
-        # print(final_preds)
-        # diagnostics: how many of the original bonafide predictions were flipped to spoof
         orig_bona_labels = labels_2021[bona_idx]
         flips_to_spoof = ((preds_noalign[bona_idx] == 1) & (preds_bona_aligned.to(preds_noalign.device) == 0)).sum().item()
         kept_bona = ((preds_noalign[bona_idx] == 1) & (preds_bona_aligned.to(preds_noalign.device) == 1)).sum().item()
@@ -388,13 +330,11 @@ def main():
         print(f"  - Kept as bonafide after re-check : {kept_bona}")
         print(f"  - Re-classified as spoof after re-check: {flips_to_spoof}")
 
-    # final combined accuracy / report
     acc_final = (final_preds == labels_2021).float().mean()
     print(f"\nCombined classification accuracy (weeding + re-check): {acc_final:.4f}")
     print("Combined classification report (weeding -> alignment re-check on bonafide preds):")
     print(classification_report(labels_2021.cpu().numpy(), final_preds.cpu().numpy(), digits=4))
 
-    # --- Visualize alignment with t-SNE ---
     visualize_alignment_tsne(emb_2019, labels_2019, emb_2021, emb_2021_aligned, labels_2021)
 
 if __name__ == "__main__":

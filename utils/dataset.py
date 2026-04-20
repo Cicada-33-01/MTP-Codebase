@@ -8,9 +8,7 @@ class ASVDataset(Dataset):
     def __len__(self):
         return len(self.entries)
     def __getitem__(self, idx):
-        # return waveform_tensor, label_int
         raise NotImplementedError
 
 def custom_collate(batch):
-    # batch: list of (waveform, label)
     raise NotImplementedError

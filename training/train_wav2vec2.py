@@ -1,4 +1,5 @@
 import os
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import torch
 import torchaudio
 import numpy as np
@@ -12,10 +13,10 @@ BATCH_SIZE = 4
 EPOCHS = 5
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-PROTOCOL_2019_TRAIN = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.train.trn.txt"
-PROTOCOL_2019_VAL = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.dev.trl.txt"
-FLAC_2019_TRAIN = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_train\flac"
-FLAC_2019_VAL = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_dev\flac"
+PROTOCOL_2019_TRAIN = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.train.trn.txt'))
+PROTOCOL_2019_VAL = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.dev.trl.txt'))
+FLAC_2019_TRAIN = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
+FLAC_2019_VAL = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
 
 MODEL_NAME = "facebook/wav2vec2-large-xlsr-53"
 
@@ -56,7 +57,6 @@ def train_epoch(model, loader, optimizer, criterion, feature_extractor):
         preds = logits.argmax(dim=1)
         correct += (preds == labels).sum().item()
         total += labels.size(0)
-        # Monitor every 100 batches
         if (batch_idx + 1) % 100 == 0:
             running_acc = correct / total if total > 0 else 0
             running_loss = total_loss / (batch_idx + 1)
@@ -91,11 +91,10 @@ def eval_epoch(model, loader, criterion, feature_extractor):
     return total_loss / len(loader), acc
 
 def compute_class_weights(entries):
-    labels = [entry[1] for entry in entries]  # Assuming label is at index 2
+    labels = [entry[1] for entry in entries]
     labels = np.array(labels)
     classes, counts = np.unique(labels, return_counts=True)
     weights = counts.sum() / (len(classes) * counts)
-    # Ensure weights are in the order [bonafide, spoof]
     weight_dict = dict(zip(classes, weights))
     return torch.tensor([weight_dict[0], weight_dict[1]], dtype=torch.float32).to(DEVICE)
 
@@ -104,7 +103,6 @@ def main():
     base_model = Wav2Vec2Model.from_pretrained(MODEL_NAME)
     model = Wav2Vec2Classifier(base_model).to(DEVICE)
 
-    # Prepare datasets
     max_len = SAMPLE_RATE * AUDIO_SECONDS
     entries_train = parse_asvspoof2019(PROTOCOL_2019_TRAIN, FLAC_2019_TRAIN)
     entries_val = parse_asvspoof2019(PROTOCOL_2019_VAL, FLAC_2019_VAL)
@@ -113,7 +111,6 @@ def main():
     train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, collate_fn=custom_collate)
     val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=custom_collate)
 
-    # Compute class weights for imbalanced dataset
     class_weights = compute_class_weights(entries_train)
     criterion = torch.nn.CrossEntropyLoss(weight=class_weights)
 

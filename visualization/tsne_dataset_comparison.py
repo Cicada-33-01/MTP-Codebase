@@ -1,4 +1,5 @@
 import os
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import pandas as pd
 import random
@@ -8,29 +9,25 @@ import matplotlib.pyplot as plt
 import torch
 from transformers import AutoModel, AutoFeatureExtractor
 
-# === CONFIG ===
 model_name = "mispeech/dasheng-0.6B"
 sampling_rate = 16000
 BATCH_SIZE = 8
 
 PROTOCOL_FILES = [
-    r"E:\big data\ASVspoof2021_PA_eval_part01\ASVspoof2021_PA_eval\subset_cm.txt",
+    os.path.join(REPO_ROOT, 'data'),
 ]
 FLAC_DIRS = [
-    r"E:\big data\ASVspoof2021_PA_eval_part01\ASVspoof2021_PA_eval\flac",
+    os.path.join(REPO_ROOT, 'data', 'ASVspoof2021_PA_eval', 'flac'),
 ]
-REPLAY_WAV_ROOT = r"E:\big data\ReplayDF\wav"
-PROTOCOL_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.train.trn.txt"
-FLAC_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_train\flac"
+REPLAY_WAV_ROOT = os.path.join(REPO_ROOT, 'data')
+PROTOCOL_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.train.trn.txt'))
+FLAC_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
 
-SAMPLE_CAP = 2000  # max samples per dataset
+SAMPLE_CAP = 2000
 
 import pyroomacoustics as pra
 
 def augment_with_pyroom(waveform, sr, room_dim=(6, 5, 3)):
-    # waveform: torch.Tensor, shape [samples]
-    # sr: int, sample rate
-    # room_dim: tuple, room dimensions in meters
     source_pos = [np.random.uniform(1, room_dim[0]-1),
                   np.random.uniform(1, room_dim[1]-1),
                   np.random.uniform(1, room_dim[2]-1)]
@@ -44,8 +41,6 @@ def augment_with_pyroom(waveform, sr, room_dim=(6, 5, 3)):
     aug = room.mic_array.signals[0]
     return torch.tensor(aug, dtype=waveform.dtype)
 
-
-# === DATASET ===
 class UnifiedDataset(Dataset):
     def __init__(self, entries):
         self.entries = entries
@@ -57,7 +52,6 @@ class UnifiedDataset(Dataset):
         file_path, label, source = self.entries[idx]
         return file_path, label, source
 
-# === PARSERS ===
 def parse_asvspoof(protocol_files, flac_dirs):
     entries = []
     for proto_path in protocol_files:
@@ -125,29 +119,25 @@ def parse_replaydf_true(male_dir, female_dir):
                 entries.append((os.path.join(female_dir, f), 1, "replay_true_female"))
     return entries
 
-# === MAIN ===
 if __name__ == "__main__":
-    # --- Parse datasets ---
     asv_entries = parse_asvspoof(PROTOCOL_FILES, FLAC_DIRS)
-    replay_entries = parse_replaydf(REPLAY_WAV_ROOT)  # <--- Add ReplayDF parsing
+    replay_entries = parse_replaydf(REPLAY_WAV_ROOT)
     asv2019_entries = parse_asvspoof2019(PROTOCOL_2019, FLAC_2019)
     replay_true_entries = parse_replaydf_true(
-        r"E:\big data\ReplayDF MILABS\en_US\by_book\male\elliot_miller\hunters_space\wavs",
-        r"E:\big data\ReplayDF MILABS\en_US\by_book\female\judy_bieber\dorothy_and_wizard_oz\wavs"
+        os.path.join(REPO_ROOT, 'data'),
+        os.path.join(REPO_ROOT, 'data')
     )
 
-    # --- Print dataset sizes ---
     print(f"ASVspoof2021 entries: {len(asv_entries)}")
     print(f"ReplayDF benign entries: {len(replay_entries)}")
     print(f"ASVspoof2019 spoof entries: {len(asv2019_entries)}")
     print(f"ReplayDF true male+female entries: {len(replay_true_entries)}")
 
-    # --- Subsample with caps ---
     def cap_sample(entries, cap=SAMPLE_CAP):
         return random.sample(entries, min(len(entries), cap))
 
     asv_entries = cap_sample(asv_entries, cap=1000)
-    replay_entries = cap_sample(replay_entries, cap=0)  # <--- Set a cap for ReplayDF
+    replay_entries = cap_sample(replay_entries, cap=0)
     asv2019_entries = cap_sample(asv2019_entries, cap=0)
     replay_true_entries = cap_sample(replay_true_entries, cap=0)
 
@@ -159,13 +149,11 @@ if __name__ == "__main__":
         f"{len(replay_true_entries)} ReplayDF True"
     )
 
-    # --- Control ratio for augmentation ---
     aug_bona = [e for e in asv2019_entries if e[1] == 1]
     aug_spoof = [e for e in asv2019_entries if e[1] == 0]
 
-    # Double the number of bonafide samples
     aug_bona_2x = random.choices(aug_bona, k=3 * len(aug_bona))
-    desired_spoof = int(len(aug_bona_2x) * 1.5)  # 60% spoof, 40% bona
+    desired_spoof = int(len(aug_bona_2x) * 1.5)
     aug_spoof_sample = random.choices(aug_spoof, k=min(len(aug_spoof), desired_spoof))
 
     augmented_entries_2019 = []
@@ -176,7 +164,7 @@ if __name__ == "__main__":
             waveform = waveform.mean(dim=0)
             if sr != sampling_rate:
                 waveform = torchaudio.functional.resample(waveform, sr, sampling_rate)
-            target_len = sampling_rate  # 1 second
+            target_len = sampling_rate
             if waveform.size(0) < target_len:
                 pad = target_len - waveform.size(0)
                 waveform = torch.nn.functional.pad(waveform, (0, pad))
@@ -191,14 +179,11 @@ if __name__ == "__main__":
             print(f"  Skipped augmentation for {file_path}: {e}")
             continue
 
-    # --- Merge all ---
     entries = asv_entries + replay_entries + asv2019_entries + replay_true_entries + augmented_entries_2019
     np.random.shuffle(entries)
 
-    # --- Dataset ---
     dataset = UnifiedDataset(entries)
 
-    # --- Get file paths and sources ---
     file_paths = []
     sources = []
     for i in range(len(dataset)):
@@ -206,7 +191,6 @@ if __name__ == "__main__":
         file_paths.append(fp)
         sources.append(src)
 
-    # --- Load Dasheng model ---
     print("Loading Dasheng model...")
     feature_extractor = AutoFeatureExtractor.from_pretrained(model_name, trust_remote_code=True)
     model = AutoModel.from_pretrained(model_name, outputdim=None, trust_remote_code=True)
@@ -214,14 +198,13 @@ if __name__ == "__main__":
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = model.to(DEVICE)
 
-    # --- Embedding extraction ---
     print("Extracting embeddings...")
     all_embs = []
     valid_sources = []
     valid_paths = []
     for i in range(0, len(file_paths), BATCH_SIZE):
         batch_paths = file_paths[i:i+BATCH_SIZE]
-        target_len = sampling_rate  # 1 second
+        target_len = sampling_rate
 
         batch_waveforms = []
         for fp in batch_paths:
@@ -231,7 +214,6 @@ if __name__ == "__main__":
                 if sr != sampling_rate:
                     waveform = torchaudio.functional.resample(waveform, sr, sampling_rate)
                 waveform = waveform.mean(dim=0)
-                # Pad or crop to target_len
                 if waveform.size(0) < target_len:
                     pad = target_len - waveform.size(0)
                     waveform = torch.nn.functional.pad(waveform, (0, pad))
@@ -251,7 +233,6 @@ if __name__ == "__main__":
                 inputs[k] = inputs[k].to(DEVICE)
             with torch.no_grad():
                 outputs = model(**inputs)
-            # Use mean-pooled hidden states as embedding
             emb = outputs.hidden_states.mean(dim=1).cpu().numpy()
             all_embs.append(emb)
             valid_sources.extend(sources[i:i+len(batch_waveforms)])
@@ -263,8 +244,6 @@ if __name__ == "__main__":
     sources = valid_sources
     file_paths = valid_paths
 
-    # --- Color map extended ---
-    # --- Color map extended ---
     color_map = {
         "asv2021_bona": ("green", "ASV2021 Bonafide"),
         "asv2021_spoof": ("red", "ASV2021 Spoof"),
@@ -275,14 +254,12 @@ if __name__ == "__main__":
         "replay_true_female": ("cyan", "ReplayDF True Female"),
     }
 
-    # --- Run t-SNE ---
     tsne = TSNE(n_components=2, perplexity=30, learning_rate=200, random_state=42)
     reduced = tsne.fit_transform(all_embs)
 
-    # --- Plot ---
     plt.figure(figsize=(9, 7))
     for src, (c, label) in color_map.items():
-        mask = [s == src for s in sources]  # <-- use 'sources' here
+        mask = [s == src for s in sources]
         if any(mask):
             plt.scatter(reduced[mask, 0], reduced[mask, 1], c=c, label=label, alpha=0.6)
         else:

@@ -1,4 +1,5 @@
 import os
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import random
 import torch
@@ -9,7 +10,6 @@ import matplotlib.pyplot as plt
 from sklearn.manifold import TSNE
 from time import sleep
 
-
 random.seed(42)
 np.random.seed(42)
 torch.manual_seed(42)
@@ -17,7 +17,6 @@ if torch.cuda.is_available():
     torch.cuda.manual_seed_all(42)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
-# === CONFIG ===
 SAMPLE_RATE = 16000
 BATCH_SIZE = 4
 EPOCHS = 20
@@ -25,37 +24,33 @@ AUDIO_SECONDS = 4
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {DEVICE}")
 
-PROTOCOL_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.train.trn.txt"
-FLAC_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_train\flac"
-PROTOCOL_2019_EVAL = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.eval.trl.txt"
-FLAC_2019_EVAL = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_eval\flac"
+PROTOCOL_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.train.trn.txt'))
+FLAC_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
+PROTOCOL_2019_EVAL = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.eval.trl.txt'))
+FLAC_2019_EVAL = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
 
 SAMPLE_CAP_2019 = 3000
 SAMPLE_CAP_2019_e = 1000
 def compute_direction_vector(embeddings, labels):
-    """Compute average direction from spoof to bonafide samples"""
     spoof_mask = labels == 0
     bona_mask = labels == 1
-    
+
     spoof_center = embeddings[spoof_mask].mean(dim=0)
     bona_center = embeddings[bona_mask].mean(dim=0)
-    
+
     direction = bona_center - spoof_center
-    # Normalize the direction vector
     return direction / torch.norm(direction)
 
 def direction_alignment_score(dir_2019, dir_2021):
-    """Compute cosine similarity between two direction vectors"""
     cos_sim = torch.nn.functional.cosine_similarity(dir_2019.unsqueeze(0), 
                                                   dir_2021.unsqueeze(0))
     return cos_sim.item()
 
 def extract_embeddings(model, loader, feature_extractor):
-    """Extract embeddings for all samples in loader"""
     model.eval()
     all_embs = []
     all_labels = []
-    
+
     with torch.no_grad():
         for batch in loader:
             if batch is None:
@@ -71,10 +66,9 @@ def extract_embeddings(model, loader, feature_extractor):
             emb = outputs.last_hidden_state.mean(dim=1)
             all_embs.append(emb)
             all_labels.extend(labels)
-            
+
     return torch.cat(all_embs, dim=0), torch.tensor(all_labels).to(DEVICE)
 
-# === Dataset and Model Classes ===
 class ASVDataset(Dataset):
     def __init__(self, entries, max_len):
         self.entries = entries
@@ -111,7 +105,6 @@ class Wav2Vec2Classifier(torch.nn.Module):
         logits = self.classifier(pooled)
         return logits, pooled
 
-# === Utility Functions ===
 def parse_asvspoof2019(protocol_file, flac_dir):
     entries = []
     with open(protocol_file, 'r') as f:
@@ -141,11 +134,9 @@ def cap_sample(entries, cap):
     return random.sample(bona, min(len(bona), cap)) + \
            random.sample(spoof, min(len(spoof), (6*cap)))
 
-# === Main Training and Evaluation ===
 def main():
     max_len = SAMPLE_RATE * AUDIO_SECONDS
 
-    # Load and prepare datasets
     entries_2019_train = parse_asvspoof2019(PROTOCOL_2019, FLAC_2019)
     entries_2019_train = cap_sample(entries_2019_train, SAMPLE_CAP_2019)
     random.shuffle(entries_2019_train)
@@ -159,7 +150,6 @@ def main():
     train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, collate_fn=custom_collate)
     eval_2019_loader = DataLoader(eval_2019_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=custom_collate)
 
-    # Initialize model and training components
     feature_extractor = Wav2Vec2FeatureExtractor.from_pretrained("facebook/wav2vec2-base-960h")
     base_model = Wav2Vec2Model.from_pretrained("facebook/wav2vec2-base-960h", use_safetensors=True)
     model = Wav2Vec2Classifier(base_model).to(DEVICE)
@@ -170,7 +160,6 @@ def main():
     best_eval_acc = 0.0
 
     for epoch in range(EPOCHS):
-        # Training
         model.train()
         total_loss = 0
         correct = 0
@@ -200,7 +189,6 @@ def main():
         print(f"Epoch {epoch+1}/{EPOCHS}")
         print(f"Training - Loss: {total_loss/len(train_loader):.4f}, Acc: {train_acc:.4f}")
 
-        # Evaluation on 2019 eval
         model.eval()
         eval_correct = 0
         eval_total = 0
@@ -220,7 +208,6 @@ def main():
         eval_acc = eval_correct / eval_total if eval_total > 0 else 0
         print(f"Eval 2019 - Acc: {eval_acc:.4f}")
 
-        # Save model if best eval accuracy
         if eval_acc > best_eval_acc:
             best_eval_acc = eval_acc
             model_save_path = f"wav2vec2_classifier_best_eval_acc_epoch_{epoch+1}.pt"

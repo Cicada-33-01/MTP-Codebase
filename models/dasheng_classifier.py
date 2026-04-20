@@ -1,5 +1,6 @@
 import os
 os.environ["SPEECHBRAIN_LOCAL_DOWNLOAD_STRATEGY"] = "copy"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import shutil
 import numpy as np
 import random
@@ -17,7 +18,6 @@ import torchaudio
 from transformers import AutoModel, AutoFeatureExtractor
 from sklearn.metrics import accuracy_score, roc_curve
 
-# --- NEW: optional loaders + ffmpeg repair ---
 import subprocess
 
 try:
@@ -30,56 +30,45 @@ try:
 except ImportError:
     librosa = None
 
-# If a file is still unrecoverable after all attempts, return zeros (so it isn't dropped).
 RETURN_ZEROS_ON_FAIL = True
-# Limit noisy prints
 _MAX_FAIL_PRINTS = 20
 _fail_print_count = 0
 
 def _to_mono_1d(waveform: torch.Tensor) -> torch.Tensor:
-    # Accept [T], [C,T], [T,C]
     if waveform.ndim == 1:
         return waveform
     if waveform.ndim == 2:
-        # If shape looks like [T, C], transpose
         if waveform.shape[0] > waveform.shape[1] and waveform.shape[1] <= 8:
             waveform = waveform.transpose(0, 1)
         return waveform.mean(dim=0)
-    # Unexpected shape: flatten conservatively
     return waveform.reshape(-1)
 
 def _try_torchaudio(path: str):
     with contextlib.redirect_stderr(io.StringIO()):
-        w, sr = torchaudio.load(path)  # w: [C, T]
+        w, sr = torchaudio.load(path)
     w = w.to(torch.float32)
     return w, sr
 
 def _try_soundfile(path: str):
     if sf is None:
         raise RuntimeError("soundfile not installed")
-    data, sr = sf.read(path, always_2d=True)  # [T, C]
-    w = torch.from_numpy(data).to(torch.float32).transpose(0, 1)  # [C, T]
+    data, sr = sf.read(path, always_2d=True)
+    w = torch.from_numpy(data).to(torch.float32).transpose(0, 1)
     return w, sr
 
 def _try_librosa(path: str):
     if librosa is None:
         raise RuntimeError("librosa not installed")
-    # mono=False returns shape (n,) or (channels, n)
     y, sr = librosa.load(path, sr=None, mono=False)
     w = torch.from_numpy(np.asarray(y)).to(torch.float32)
     if w.ndim == 1:
-        w = w.unsqueeze(0)  # [1, T]
-    # librosa gives [C, T]
+        w = w.unsqueeze(0)
     return w, sr
 
 def _ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 def _ffmpeg_reencode_inplace(path: str) -> bool:
-    """
-    Re-encode to FLAC in-place (writes to temp then replaces original).
-    This does NOT create a new dataset copy; it overwrites the bad file.
-    """
     if not _ffmpeg_available():
         return False
     tmp = path + ".ffmpegtmp"
@@ -101,7 +90,6 @@ def _ffmpeg_reencode_inplace(path: str) -> bool:
             pass
         return False
 
-# === CONFIG ===
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 dasheng_model_name = "mispeech/dasheng-0.6"
 sampling_rate = 16000
@@ -109,29 +97,24 @@ BATCH_SIZE = 32
 EPOCHS = 25
 SEED = 42
 
-# --- Resume training from best checkpoint ---
 RESUME_FROM_BEST = False
 BEST_WEIGHTS_PATH = "best_dasheng_only_classifier.pt"
 BEST_CHECKPOINT_PATH = "best_dasheng_only_classifier_ckpt.pt"
 
-# --- Subsampling ---
 TRAIN_AUDIO_LIMIT = 100_500
 TEST_AUDIO_LIMIT = 10_000
 SUBSAMPLE_SHUFFLE = True
 
-# --- ASVspoof 2019 paths ---
-PROTOCOL_TRAIN = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.train.trn.txt"
-FLAC_TRAIN = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_train\flac"
-PROTOCOL_DEV = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.dev.trl.txt"
-FLAC_DEV = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_dev\flac"
+PROTOCOL_TRAIN = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.train.trn.txt'))
+FLAC_TRAIN = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
+PROTOCOL_DEV = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.dev.trl.txt'))
+FLAC_DEV = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
 
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-
 def parse_protocol(protocol_path, flac_dir):
-    """Parse ASVspoof 2019 protocol file."""
     entries = []
     if not os.path.exists(protocol_path):
         print(f"Protocol file not found: {protocol_path}")
@@ -150,18 +133,14 @@ def parse_protocol(protocol_path, flac_dir):
             entries.append((file_path, label))
     return entries
 
-
 def load_audio(file_path, target_sr=16000, target_len=16000):
-    """Load and preprocess audio. Never returns None unless RETURN_ZEROS_ON_FAIL is False."""
     global _fail_print_count
 
-    # 0) cache
     cached = _cache_load(file_path, target_sr, target_len)
     if cached is not None:
         return cached
 
     def _postprocess(waveform_ct: torch.Tensor, sr: int) -> torch.Tensor:
-        # waveform_ct: [C,T] or [T] etc
         waveform = _to_mono_1d(waveform_ct)
         if sr != target_sr:
             waveform = torchaudio.functional.resample(waveform, sr, target_sr)
@@ -172,7 +151,6 @@ def load_audio(file_path, target_sr=16000, target_len=16000):
             waveform = waveform[:target_len]
         return waveform
 
-    # 1) torchaudio
     try:
         w, sr = _try_torchaudio(file_path)
         out = _postprocess(w, sr)
@@ -181,7 +159,6 @@ def load_audio(file_path, target_sr=16000, target_len=16000):
     except Exception as e_torch:
         pass
 
-    # 2) soundfile
     try:
         w, sr = _try_soundfile(file_path)
         out = _postprocess(w, sr)
@@ -190,7 +167,6 @@ def load_audio(file_path, target_sr=16000, target_len=16000):
     except Exception as e_sf:
         pass
 
-    # 3) librosa
     try:
         w, sr = _try_librosa(file_path)
         out = _postprocess(w, sr)
@@ -199,7 +175,6 @@ def load_audio(file_path, target_sr=16000, target_len=16000):
     except Exception as e_lb:
         pass
 
-    # 4) ffmpeg repair then retry torchaudio
     repaired = _ffmpeg_reencode_inplace(file_path)
     if repaired:
         try:
@@ -210,7 +185,6 @@ def load_audio(file_path, target_sr=16000, target_len=16000):
         except Exception:
             pass
 
-    # 5) Unrecoverable
     if _fail_print_count < _MAX_FAIL_PRINTS:
         _fail_print_count += 1
         print(
@@ -227,10 +201,8 @@ def load_audio(file_path, target_sr=16000, target_len=16000):
 
     return None
 
-
-# --- Audio disk cache (speeds up repeated epochs) ---
 ENABLE_AUDIO_DISK_CACHE = True
-AUDIO_CACHE_DIR = r"D:\Samsung Research paper HELL YEAH\code\_audio_cache_16k_16000"
+AUDIO_CACHE_DIR = os.path.join(REPO_ROOT, 'cache', 'audio_cache_16k')
 AUDIO_CACHE_SAVE_DTYPE = torch.float32
 
 def _cache_key(file_path: str, target_sr: int, target_len: int) -> str:
@@ -277,7 +249,6 @@ def _cache_save(file_path: str, target_sr: int, target_len: int, waveform_1d: to
         except Exception:
             pass
 
-
 class AudioDataset(Dataset):
     _load_count = 0
     _lock = threading.Lock()
@@ -299,9 +270,7 @@ class AudioDataset(Dataset):
                 print(f"Loaded {AudioDataset._load_count} audio files...")
         return waveform, label, file_path
 
-
 def audio_collate_fn(batch):
-    """Drop samples where waveform is None (decode failed)."""
     valid = [(w, l, p) for (w, l, p) in batch if w is not None]
     if len(valid) == 0:
         return torch.empty(0), torch.empty(0, dtype=torch.long), []
@@ -310,24 +279,19 @@ def audio_collate_fn(batch):
     paths = [p for (_, _, p) in valid]
     return waveforms, labels, paths
 
-
 def compute_eer(labels, scores):
-    """Compute Equal Error Rate."""
     fpr, tpr, thresholds = roc_curve(labels, scores, pos_label=1)
     fnr = 1 - tpr
     eer_idx = np.nanargmin(np.abs(fpr - fnr))
     eer = (fpr[eer_idx] + fnr[eer_idx]) / 2
     return eer * 100, thresholds[eer_idx]
 
-
 class DashengOnlyClassifier(nn.Module):
-    """Simple baseline: Dasheng embeddings + MLP classifier (no speaker encoder)."""
     def __init__(self, dasheng_model, dasheng_extractor, hidden_dim=128, dropout=0.3):
         super().__init__()
         self.dasheng = dasheng_model
         self.extractor = dasheng_extractor
-        
-        # Infer Dasheng embedding dimension
+
         with torch.no_grad():
             dummy_wave = torch.zeros(1, 16000).to(next(dasheng_model.parameters()).device)
             feats = self.extractor(dummy_wave.cpu().numpy(), sampling_rate=16000, return_tensors="pt")
@@ -340,11 +304,10 @@ class DashengOnlyClassifier(nn.Module):
                 emb_dim_dasheng = out.hidden_states.shape[-1]
             else:
                 raise RuntimeError("Cannot infer Dasheng embedding dimension.")
-        
+
         self.emb_dim_dasheng = emb_dim_dasheng
         print(f"Dasheng embedding dimension: {emb_dim_dasheng}")
-        
-        # Simple MLP classifier
+
         self.classifier = nn.Sequential(
             nn.Linear(emb_dim_dasheng, hidden_dim),
             nn.BatchNorm1d(hidden_dim),
@@ -359,13 +322,12 @@ class DashengOnlyClassifier(nn.Module):
 
     def forward(self, waveforms):
         device = waveforms.device
-        
-        # Extract Dasheng embeddings
+
         feats = self.extractor(waveforms.cpu().numpy(), sampling_rate=16000, return_tensors="pt")
         for k in feats:
             feats[k] = feats[k].to(device)
         out = self.dasheng(**feats)
-        
+
         if hasattr(out, "last_hidden_state"):
             dasheng_emb = out.last_hidden_state.mean(dim=1)
         elif hasattr(out, "hidden_states"):
@@ -373,19 +335,15 @@ class DashengOnlyClassifier(nn.Module):
         else:
             raise RuntimeError("Dasheng output missing hidden states")
         dasheng_emb = nn.functional.normalize(dasheng_emb, dim=1)
-        # Classify
         logits = self.classifier(dasheng_emb).squeeze(-1)
         return logits
 
-
-# --- Main training loop ---
 if __name__ == "__main__":
     print(f"Using device: {DEVICE}")
     print("=" * 60)
     print("CONTROL TEST: Dasheng Only (No Speaker Embeddings)")
     print("=" * 60)
 
-    # --- Parse datasets ---
     print("\nParsing protocols...")
     train_entries = parse_protocol(PROTOCOL_TRAIN, FLAC_TRAIN)
     dev_entries = parse_protocol(PROTOCOL_DEV, FLAC_DEV)
@@ -398,7 +356,6 @@ if __name__ == "__main__":
     test_entries = dev_entries[: min(TEST_AUDIO_LIMIT, len(dev_entries))]
     print(f"Train (subsampled): {len(train_entries)}, Test (subsampled): {len(test_entries)}")
 
-    # --- Create audio dataloaders ---
     train_audio_ds = AudioDataset(train_entries, sampling_rate, sampling_rate)
     test_audio_ds = AudioDataset(test_entries, sampling_rate, sampling_rate)
     train_audio_loader = DataLoader(
@@ -408,22 +365,18 @@ if __name__ == "__main__":
         test_audio_ds, batch_size=BATCH_SIZE, shuffle=False, num_workers=0, collate_fn=audio_collate_fn
     )
 
-    # --- Load Dasheng model ---
     print("\nLoading Dasheng model...")
     dasheng_extractor = AutoFeatureExtractor.from_pretrained(dasheng_model_name, trust_remote_code=True)
     dasheng_model = AutoModel.from_pretrained(dasheng_model_name, outputdim=None, trust_remote_code=True)
     dasheng_model = dasheng_model.to(DEVICE)
 
-    # --- Build model (Dasheng only) ---
     model = DashengOnlyClassifier(
         dasheng_model, dasheng_extractor, hidden_dim=128, dropout=0.3
     ).to(DEVICE)
 
-    # --- Unfreeze Dasheng for training ---
     for p in model.dasheng.parameters():
         p.requires_grad = True
 
-    # --- Optimizer ---
     optimizer = optim.AdamW([
         {"params": model.dasheng.parameters(), "lr": 1e-5},
         {"params": model.classifier.parameters(), "lr": 2e-4},
@@ -431,7 +384,6 @@ if __name__ == "__main__":
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=EPOCHS)
     criterion = nn.BCEWithLogitsLoss()
 
-    # --- Optionally resume from best ---
     start_epoch = 1
     best_test_eer = 100.0
     best_epoch = 0
@@ -452,7 +404,6 @@ if __name__ == "__main__":
         else:
             print("[resume] No saved best model/checkpoint found; starting from scratch.")
 
-    # --- Training loop ---
     print("\n=== Training (Dasheng Only - Control Test) ===\n")
 
     for epoch in range(start_epoch, EPOCHS + 1):
@@ -460,33 +411,32 @@ if __name__ == "__main__":
         total_loss = 0
         all_preds = []
         all_labels = []
-        
+
         for waveforms, labels, _ in train_audio_loader:
             if (isinstance(waveforms, torch.Tensor) and waveforms.numel() == 0) or waveforms.size(0) == 1:
                 continue
             waveforms = waveforms.to(DEVICE)
             labels = labels.to(DEVICE).float()
-            
+
             optimizer.zero_grad()
             logits = model(waveforms)
             loss = criterion(logits, labels)
             loss.backward()
             optimizer.step()
-            
+
             total_loss += loss.item() * waveforms.size(0)
             preds = (torch.sigmoid(logits) > 0.5).long()
             all_preds.extend(preds.cpu().numpy())
             all_labels.extend(labels.cpu().numpy())
-        
+
         avg_loss = total_loss / len(train_audio_loader.dataset)
         acc = accuracy_score(all_labels, all_preds)
 
-        # --- Evaluate ---
         model.eval()
         total_loss = 0
         all_scores = []
         all_labels = []
-        
+
         with torch.no_grad():
             for waveforms, labels, _ in test_audio_loader:
                 if (isinstance(waveforms, torch.Tensor) and waveforms.numel() == 0) or waveforms.size(0) == 1:
@@ -499,7 +449,7 @@ if __name__ == "__main__":
                 scores = torch.sigmoid(logits).cpu().numpy()
                 all_scores.extend(scores)
                 all_labels.extend(labels.cpu().numpy())
-        
+
         avg_test_loss = total_loss / len(test_audio_loader.dataset)
         all_scores = np.array(all_scores)
         all_labels = np.array(all_labels)
@@ -514,10 +464,8 @@ if __name__ == "__main__":
             best_test_eer = test_eer
             best_epoch = epoch
 
-            # Save weights
             torch.save(model.state_dict(), BEST_WEIGHTS_PATH)
 
-            # Save full checkpoint
             torch.save(
                 {
                     "epoch": epoch,
@@ -541,7 +489,6 @@ if __name__ == "__main__":
 
     print(f"\nBest Test EER: {best_test_eer:.2f}% at epoch {best_epoch}")
 
-    # --- Final evaluation on test set ---
     print("\n=== Final Evaluation on Test Set ===")
     if os.path.exists(BEST_CHECKPOINT_PATH):
         ckpt = torch.load(BEST_CHECKPOINT_PATH, map_location=DEVICE)
@@ -554,7 +501,7 @@ if __name__ == "__main__":
     total_loss = 0
     all_scores = []
     all_labels = []
-    
+
     with torch.no_grad():
         for waveforms, labels, _ in test_audio_loader:
             if (isinstance(waveforms, torch.Tensor) and waveforms.numel() == 0) or waveforms.size(0) == 1:
@@ -567,7 +514,7 @@ if __name__ == "__main__":
             scores = torch.sigmoid(logits).cpu().numpy()
             all_scores.extend(scores)
             all_labels.extend(labels.cpu().numpy())
-    
+
     avg_test_loss = total_loss / len(test_audio_loader.dataset)
     all_scores = np.array(all_scores)
     all_labels = np.array(all_labels)
@@ -579,7 +526,6 @@ if __name__ == "__main__":
     print(f"Test EER: {test_eer:.2f}%")
     print(f"Test Threshold: {test_thresh:.4f}")
 
-    # --- Save results ---
     results = {
         "model_type": "dasheng_only_control",
         "best_test_eer": best_test_eer,

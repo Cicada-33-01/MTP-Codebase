@@ -1,4 +1,5 @@
 import os
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import torch
 import numpy as np
 from msclap import CLAP
@@ -9,8 +10,8 @@ SAMPLE_RATE = 16000
 BATCH_SIZE = 4
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-PROTOCOL_2021_EVAL = r"E:\big data\ASVspoof2021_PA_eval_part00\ASVspoof2021_PA_eval\subset_cm.txt"
-FLAC_2021_EVAL = r"E:\big data\ASVspoof2021_PA_eval_part00\ASVspoof2021_PA_eval\flac"
+PROTOCOL_2021_EVAL = os.path.join(REPO_ROOT, 'data', 'ASVspoof2021_PA_eval')
+FLAC_2021_EVAL = os.path.join(REPO_ROOT, 'data', 'ASVspoof2021_PA_eval', 'flac')
 
 def parse_asvspoof2021(protocol_file, audio_dir):
     entries = []
@@ -26,13 +27,11 @@ def parse_asvspoof2021(protocol_file, audio_dir):
     return entries
 
 def main():
-    # Load MSCLAP model
     clap_model = CLAP(version='2023', use_cuda=torch.cuda.is_available())
     model = MSCLAPClassifier(clap_model).to(DEVICE)
     model.classifier.load_state_dict(torch.load("msclap_classifier_head_best.pth", map_location=DEVICE))
     model.eval()
 
-    # Prepare eval dataset
     eval_entries = parse_asvspoof2021(PROTOCOL_2021_EVAL, FLAC_2021_EVAL)
     eval_dataset = MSCLAPFileDataset(eval_entries)
     eval_loader = DataLoader(eval_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=msclap_collate)

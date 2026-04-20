@@ -1,4 +1,5 @@
 import os
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import torch
 import torchaudio
 import numpy as np
@@ -8,8 +9,7 @@ from transformers import AutoFeatureExtractor, AutoModel
 import time
 import random
 
-# === CONFIG ===
-INFERENCE_ROOT = r"E:\big data"
+INFERENCE_ROOT = os.path.dirname(os.path.abspath(__file__))
 EVAL_PARTS = [f"ASVspoof2021_PA_eval_part0{i}" for i in range(1,7)]
 EVAL_SUBDIR = r"ASVspoof2021_PA_eval\flac"
 SUBSET_FILE_NAME = "subset_cm.txt"
@@ -24,107 +24,24 @@ FILE_LIMIT = 10000
 SKIP_FILES = 0
 NEW_RUN = True
 
-
-ALIGN_EMBEDDINGS = False  # Set True for alignment inference
+ALIGN_EMBEDDINGS = False
 SAMPLE_CAP_2019 = 300
-PROTOCOL_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_cm_protocols\ASVspoof2019.PA.cm.eval.trl.txt"
-FLAC_2019 = r"E:\big data\archive\PA\PA\ASVspoof2019_PA_eval\flac"
-
-# MODEL_DIR = "dasheng_classifier_epoch_eval_8"  
-
-# CLASSIFIER_PATH = "dasheng_classifier_head_epoch_eval_8.pt"
+PROTOCOL_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_cm_protocols', os.path.basename('ASVspoof2019.PA.cm.eval.trl.txt'))
+FLAC_2019 = os.path.join(REPO_ROOT, 'data', 'ASVspoof2019_PA_eval', 'flac')
 
 MODEL_DIR = "dasheng_augmented_epoch_3"  
 
 CLASSIFIER_PATH = "dasheng_augmented_classifier_epoch_3.pt"
 
-
-# MODEL_DIR = r"D:\Samsung Research paper HELL YEAH\BEST 2021 models\25.5eer 0.69tdcf\dasheng_classifier_epoch_eval_4"
-# CLASSIFIER_PATH = r"D:\Samsung Research paper HELL YEAH\BEST 2021 models\25.5eer 0.69tdcf\dasheng_classifier_head_epoch_eval_4.pt"
-
-# --- Alignment function ---
-# def align_2021_to_2019(emb_2019, labels_2019, emb_2021, k_neighbors=20):
-#     import numpy as np
-#     from sklearn.neighbors import NearestNeighbors
-#     emb_2019_np = emb_2019.cpu().numpy()
-#     emb_2021_np = emb_2021.cpu().numpy()
-#     min_2019 = emb_2019_np.min(axis=0)
-#     max_2019 = emb_2019_np.max(axis=0)
-#     min_2021 = emb_2021_np.min(axis=0)
-#     max_2021 = emb_2021_np.max(axis=0)
-#     range_2019 = max_2019 - min_2019
-#     range_2021 = max_2021 - min_2021
-#     range_2021[range_2021 == 0] = 1e-6
-#     emb_2021_scaled = np.zeros_like(emb_2021_np)
-#     for dim in range(emb_2021_np.shape[1]):
-#         normalized = (emb_2021_np[:, dim] - min_2021[dim]) / range_2021[dim]
-#         emb_2021_scaled[:, dim] = normalized * range_2019[dim] + min_2019[dim]
-#     emb_2021_scaled = torch.tensor(emb_2021_scaled).to(emb_2021.device)
-#     nbrs = NearestNeighbors(n_neighbors=k_neighbors).fit(emb_2019_np)
-#     distances, indices = nbrs.kneighbors(emb_2021_scaled.cpu().numpy())
-#     shifts = []
-#     for i in range(len(emb_2021_scaled)):
-#         neighbor_vectors = emb_2019[indices[i]]
-#         target = emb_2021_scaled[i]
-#         weights = 1.0 / (distances[i] + 1e-6)
-#         weights = weights / weights.sum()
-#         shift = torch.zeros_like(target)
-#         for j, nbr in enumerate(neighbor_vectors):
-#             shift += weights[j] * (nbr - target)
-#         shifts.append(shift)
-#     shifts = torch.stack(shifts)
-#     emb_2021_aligned = emb_2021_scaled + shifts
-#     return emb_2021_aligned
-
-
-
-
-
-# def align_2021_to_2019(emb_2019, emb_2021,
-#                                    alpha_bounds=1.0, eps=1e-6):
-
-#     device = emb_2021.device
-#     dtype  = emb_2021.dtype
-
-#     emb19 = emb_2019.cpu().numpy()
-#     emb21 = emb_2021.cpu().numpy()
-
-#     # ----- GLOBAL bounds (NOT per-class, NOT label based) -----
-#     min19 = emb19.min(axis=0)
-#     max19 = emb19.max(axis=0)
-#     min21 = emb21.min(axis=0)
-#     max21 = emb21.max(axis=0)
-
-#     range21 = max21 - min21
-#     range19 = max19 - min19
-#     range21[range21 == 0] = eps
-
-#     # ----- Map all 21 → 19 blindly -----
-#     normalized = (emb21 - min21) / range21
-#     mapped = normalized * range19 + min19
-
-#     # ----- Blend -----
-#     emb21_out = (1.0 - alpha_bounds) * emb21 + alpha_bounds * mapped
-
-#     return torch.tensor(emb21_out, dtype=dtype, device=device)
-
-
-
 def align_2021_to_2019(emb_2019, labels_2019, emb_2021,
                       alpha_bounds=1.0, eps=1e-6):
-    """
-    Align emb_2021 to the global bounds of emb_2019.
-    Signature accepts labels_2019 to match your call site, though labels are unused.
-    """
 
     device = emb_2021.device if isinstance(emb_2021, torch.Tensor) else torch.device("cpu")
     dtype  = emb_2021.dtype if isinstance(emb_2021, torch.Tensor) else torch.float32
 
-    # Ensure numpy 2D arrays (N x D). This avoids scalar results for min/max when N==1.
     emb19 = np.atleast_2d(emb_2019.cpu().numpy()) if isinstance(emb_2019, torch.Tensor) else np.atleast_2d(np.asarray(emb_2019))
     emb21 = np.atleast_2d(emb_2021.cpu().numpy()) if isinstance(emb_2021, torch.Tensor) else np.atleast_2d(np.asarray(emb_2021))
 
-    # ----- GLOBAL bounds (NOT per-class, NOT label based) -----
     min19 = emb19.min(axis=0)
     max19 = emb19.max(axis=0)
     min21 = emb21.min(axis=0)
@@ -133,22 +50,16 @@ def align_2021_to_2019(emb_2019, labels_2019, emb_2021,
     range21 = max21 - min21
     range19 = max19 - min19
 
-    # make sure range21 is an array and replace zeros safely
     range21 = np.asarray(range21, dtype=float)
     range21[range21 == 0] = eps
 
-    # ----- Map all 21 → 19 blindly -----
     normalized = (emb21 - min21) / range21
     mapped = normalized * range19 + min19
 
-    # ----- Blend -----
     emb21_out = (1.0 - alpha_bounds) * emb21 + alpha_bounds * mapped
 
-    # convert back to torch with same dtype/device as input emb_2021
     return torch.tensor(emb21_out, dtype=dtype, device=device)
 
-
-# --- Dasheng classifier ---
 import torch.nn as nn
 from torch.nn.utils import spectral_norm
 
@@ -241,15 +152,12 @@ def gather_all_audio_files():
                         audio_files.append(full_path)
     return audio_files
 
-# === Load Dasheng backbone and classifier head ===
 feature_extractor = AutoFeatureExtractor.from_pretrained(MODEL_DIR, trust_remote_code=True)
 base_model = AutoModel.from_pretrained(MODEL_DIR, trust_remote_code=True).to(DEVICE)
 base_model.eval()
 model = DaShengClassifier(base_model).to(DEVICE)
 model.classifier.load_state_dict(torch.load(CLASSIFIER_PATH, map_location=DEVICE))
 model.eval()
-
-  # Set to False to resume from previous score.txt
 
 def get_processed_files(score_file_path):
     processed = set()
@@ -363,7 +271,6 @@ def process_files_aligned(batch_files, results, score_file, emb_2019, labels_201
         score_file.write(f"{filename.split('.')[0]} {bonafide_prob}\n")
 
 if ALIGN_EMBEDDINGS:
-    # --- Load 2019 reference set ---
     entries_2019 = []
     with open(PROTOCOL_2019, 'r') as f:
         for line in f:
