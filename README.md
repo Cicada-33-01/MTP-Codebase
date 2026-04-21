@@ -32,9 +32,7 @@ See [`direction_alignment/README.md`](direction_alignment/README.md) for a full 
 
 In short: during early training on ASVspoof 2019, the bonafide–spoof direction
 vector in DaSHeng's embedding space becomes highly aligned (cosine similarity → 1)
-with the same direction computed on ASVspoof 2021. We exploit this by
-KNN-shifting 2021 embeddings into the 2019 embedding space at inference time —
-no 2021 training data required.
+with the same direction computed on ASVspoof 2021. 
 
 ## Repository Structure
 
